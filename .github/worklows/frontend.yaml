@@ -1,0 +1,213 @@
+
+name: Build, Push to ECR and Update GitOps
+
+on:
+  push:
+    branches:
+      - uat
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: feedback/frontend
+
+permissions:
+  contents: read
+
+# ============================================================
+# JOB 1: BUILD
+# ============================================================
+jobs:
+
+  build:
+    name: Build and Push Docker Image
+    runs-on: ubuntu-latest
+    environment: uat
+
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      image_tag: ${{ steps.image.outputs.image_tag }}
+
+    steps:
+
+      # 1. Checkout application source
+      - name: Checkout application
+        uses: actions/checkout@v4
+
+      # 2. Configure AWS credentials
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 3. Login to Amazon ECR
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 4. Set image name
+      - name: Set image
+        id: image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          echo "Image:"
+          echo "$IMAGE"
+
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      # 5. Check if immutable ECR tag already exists
+      - name: Check if image already exists
+        id: check-image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" \
+            --region "$AWS_REGION" \
+            >/dev/null 2>&1
+          then
+            echo "Image already exists in ECR:"
+            echo "$ECR_REPOSITORY:$IMAGE_TAG"
+
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Image does not exist in ECR."
+
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 6. Build and push Docker image
+      - name: Build and push Docker image
+        if: steps.check-image.outputs.exists == 'false'
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          echo "Building image:"
+          echo "$IMAGE"
+
+          docker build \
+            -t "$IMAGE" .
+
+          echo "Pushing image:"
+          echo "$IMAGE"
+
+          docker push "$IMAGE"
+
+          echo "Docker image pushed successfully."
+
+      # 7. Image already exists
+      - name: Skip Docker push
+        if: steps.check-image.outputs.exists == 'true'
+        run: |
+          echo "Skipping Docker build/push."
+          echo "Immutable image already exists in ECR."
+
+
+  # ============================================================
+  # JOB 2: DEPLOY / UPDATE GITOPS
+  # ============================================================
+  deploy:
+    name: Update GitOps Repository
+    runs-on: ubuntu-latest
+    environment: uat
+
+    needs:
+      - build
+
+    steps:
+
+      # 1. Clone GitOps repository
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          repository: NMIMS-Technology-Solutions/feedback-k8s
+          ref: uat
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
+
+      # 2. Check GitOps repository structure
+      - name: Check GitOps repository
+        run: |
+          echo "GitOps repository contents:"
+          echo ""
+
+          find gitops -maxdepth 3 -type f -print
+
+      # 3. Find frontend.yaml
+      - name: Find frontend manifest
+        id: manifest
+        run: |
+          MANIFEST=$(find gitops -name "frontend.yaml" -type f | head -n 1)
+
+          if [ -z "$MANIFEST" ]; then
+            echo "ERROR: frontend.yaml not found in GitOps repository"
+            exit 1
+          fi
+
+          echo "Frontend manifest found:"
+          echo "$MANIFEST"
+
+          echo "path=$MANIFEST" >> "$GITHUB_OUTPUT"
+
+      # 4. Update frontend image
+      - name: Update frontend image
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          MANIFEST: ${{ steps.manifest.outputs.path }}
+        run: |
+          echo "Updating Kubernetes manifest:"
+          echo "$MANIFEST"
+
+          echo ""
+          echo "New image:"
+          echo "$IMAGE"
+
+          sed -i \
+            "s|image: .*feedback/frontend:.*|image: $IMAGE|" \
+            "$MANIFEST"
+
+          echo ""
+          echo "Updated image:"
+          grep "image:" "$MANIFEST"
+
+      # 5. Show Git diff
+      - name: Show Git diff
+        run: |
+          cd gitops
+
+          echo "Git diff:"
+          git diff
+
+      # 6. Commit and push GitOps changes
+      - name: Commit and push GitOps changes
+        env:
+          IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+        run: |
+          cd gitops
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add .
+
+          echo "Staged changes:"
+          git diff --cached
+
+          if git diff --cached --quiet; then
+            echo "No GitOps changes to commit."
+          else
+            git commit \
+              -m "Update feedback frontend image to ${IMAGE_TAG}"
+
+            git push
+
+            echo "GitOps repository updated successfully."
+          fi
+ 
