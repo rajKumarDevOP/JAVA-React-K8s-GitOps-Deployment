@@ -10,8 +10,8 @@ metadata:
 
 data:
   SERVER_PORT: "8088"
-  DB_URL: "jdbc:mysql://replica.internal.nmims.edu:3306/usermanagement"
-  CORS_ALLOWED_ORIGINS: "https://uat.svkm.ac.in"
+  DB_URL: "jdbc:mysql://ip:3306/usermanagement"
+  CORS_ALLOWED_ORIGINS: "https://domain"
 
 ---
 ###############################
@@ -58,7 +58,7 @@ spec:
       containers:
         - name: feedback-backend
 
-          image: 925963414980.dkr.ecr.ap-south-1.amazonaws.com/feedback/backend:effec023a9e7ab117ec244bcfb3a6cb609a66654
+          image: AWSID.dkr.ecr.ap-south-1.amazonaws.com/feedback/backend:effec023a9e7ab117ec244bcfb3a6cb609a66654
           imagePullPolicy: IfNotPresent
 
           ports:
