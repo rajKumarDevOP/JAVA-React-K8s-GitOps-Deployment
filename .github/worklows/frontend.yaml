@@ -127,7 +127,7 @@ jobs:
       - name: Checkout GitOps repository
         uses: actions/checkout@v4
         with:
-          repository: NMIMS-Technology-Solutions/feedback-k8s
+          repository: repo/feedback-k8s
           ref: uat
           token: ${{ secrets.GITOPS_TOKEN }}
           path: gitops
